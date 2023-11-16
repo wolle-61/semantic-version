@@ -1,0 +1,142 @@
+import os
+import re
+import subprocess
+from typing import Optional
+
+from . import version
+
+# git describe output looks like:
+# VERSION - DISTANCE - HASH i.e. "v1.2.0-4-geeabcc7" with:
+# - VERSION: "v1.2.0" The git tag matched
+# - DISTANCE: "4" The commit distance as number of commits from HEAD
+# - HASH: "geeabcc7" The git SHA identifier of the commit,
+#   prefixed by the letter "g".
+COMMIT_INFO_RE = re.compile(r'^(\d+)-g([\da-f]+)$')
+
+DEFAULT_MASTER_NAME = 'master'
+MASTER_NAME_RE = re.compile(
+    f'^(({DEFAULT_MASTER_NAME})|(support-\\d+\\.\\d+))$')
+
+
+class GitVersion(version.SemanticVersion):
+
+    def __init__(self, build_number: Optional[str] = None,
+                 master_name: Optional[str] = DEFAULT_MASTER_NAME,
+                 master_re: Optional[re.Pattern] = MASTER_NAME_RE, **kwargs):
+        """Create a git version instance.
+
+        :param build_number: The optional build_number override.
+            If unset or 0, the build_number is read from the environment
+            variables "bamboo_buildNumber", "BUILD_NUMBER".
+            If no build number is available the fallback default is 0.
+        :param kwargs: Version() setup arguments
+        """
+        super().__init__(**kwargs)
+        self.master_name = master_name
+        self.master_re = master_re if isinstance(
+            master_re, re.Pattern) else None
+        self.commit_distance = 0
+        self.commit_hash = None
+        # note: ignore exitcode, may not have a valid branch name
+        # or the directory does not contain a git repository
+        with subprocess.Popen(['git', 'symbolic-ref', '--short', 'HEAD'],
+                              stdout=subprocess.PIPE,
+                              universal_newlines=True) as git:
+            self._git_branch = git.stdout.readline().strip()
+        if not build_number:
+            build_number = os.getenv('bamboo_buildNumber')
+            if not build_number:
+                build_number = os.getenv('BUILD_NUMBER')
+        self.build_number = int(build_number) if (
+            build_number and build_number.isdigit()) else 0
+
+    @staticmethod
+    def safe_str(text: str) -> str:
+        """Replace any non WORD character by a single hyphen (-) character.
+
+        :param text: input text to check.
+        :return: same as text but any non WORD character has been replaced
+            by "-" characters. Any multiple "-" character runs are also
+            truncated to a single "-" on return.
+        """
+        value = re.sub(r'[^\W_]', '-', text)
+        return re.sub(r'--+', '-', value)
+
+    def get_branch(self, default: Optional[str] = None) -> str:
+        """Get the current branch name.
+
+        :param default: The default branch name if a git branch cannot be found.
+        :raise VERSION_PARAMETER_ERROR: If no git branch was found
+            AND default is None.
+        """
+        if self._git_branch:
+            return self._git_branch
+        if default is None:
+            raise version.VersionParameterError('Unable to fetch the git branch')
+        return default
+
+    def get_formatted_version(self, force_master: bool = False) -> str:
+        """Get the formatted version str.
+
+        :param force_master: flag to assume the master branch
+        :return: The formatted version str.
+        """
+        ver = str(self)
+        branch = self.get_branch()
+        if not force_master and branch != self.master_name:
+            ver += f'-{self.safe_str(branch)}'
+        if self.commit_distance:
+            ver += f'-c{str(self.commit_distance)}'
+        if self.build_number:
+            ver += f'-b{str(self.build_number)}'
+        if self.revision or '-' in ver:
+            ver += f'-{self.revision if self.revision else "1"}'
+        return ver.lower()
+
+    def validate(self):
+        """Validate the current version."""
+        super().validate()
+        if self.master_re:
+            branch = self.get_branch(self.master_name)
+            if self.master_re.match(branch) and self.commit_distance:
+                raise version.VersionParameterError(
+                    f'invalid commit distance: {str(self.commit_distance)}'
+                    f' for branch: {branch}')
+
+    def load(self):
+        """Read the current version from a matching git tag.
+
+        :raise VersionParameterError: If no version tag was set, yet.
+        """
+        with subprocess.Popen(['git', 'describe',
+                               f'--match={self.namespace}[0-9]*'],
+                              stdout=subprocess.PIPE,
+                              universal_newlines=True) as git:
+            describe = git.stdout.readline().strip()
+        ver, _sep, extra = describe.partition('-')
+        self.commit_distance = 0
+        self.commit_hash = None
+        super().parse(ver)
+        if not extra:
+            return
+        match = COMMIT_INFO_RE.match(extra)
+        if not match:
+            raise version.VersionParameterError(
+                f'Invalid git version: "{describe}"')
+        self.commit_distance = int(match.group(1))
+        self.commit_hash = match.group(2)
+
+    def save(self):
+        """Save the updated version as new git tag.
+
+        Note: as git tags must be unique, overwriting an existing version
+        is NOT allowed.
+        """
+        ver = str(self)
+        name = self.get_escaped_version()
+        cmd = ['git', 'tag', '-a', '-m', f'Version: {ver}', name]
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise version.VersionParameterError(
+                f'Unable to set version {name}') from exc
