@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import subprocess
@@ -29,6 +30,9 @@ class GitVersion(version.SemanticVersion):
             If unset or 0, the build_number is read from the environment
             variables "bamboo_buildNumber", "BUILD_NUMBER".
             If no build number is available the fallback default is 0.
+        :param master_name: The main or master branch's name, default: 'master'
+        :param master_re: RE to match a master like branch, includes any
+            support or release branches.
         :param kwargs: Version() setup arguments
         """
         super().__init__(**kwargs)
@@ -44,6 +48,7 @@ class GitVersion(version.SemanticVersion):
                               universal_newlines=True) as git:
             self._git_branch = git.stdout.readline().strip()
         if not build_number:
+            # get the default buld number from environment
             build_number = os.getenv('bamboo_buildNumber')
             if not build_number:
                 build_number = os.getenv('BUILD_NUMBER')
@@ -59,7 +64,7 @@ class GitVersion(version.SemanticVersion):
             by "-" characters. Any multiple "-" character runs are also
             truncated to a single "-" on return.
         """
-        value = re.sub(r'[^\W_]', '-', text)
+        value = re.sub(r'[^\w_]', '-', text)
         return re.sub(r'--+', '-', value)
 
     def get_branch(self, default: Optional[str] = None) -> str:
@@ -72,7 +77,8 @@ class GitVersion(version.SemanticVersion):
         if self._git_branch:
             return self._git_branch
         if default is None:
-            raise version.VersionParameterError('Unable to fetch the git branch')
+            raise version.VersionParameterError(
+                'Unable to fetch the git branch')
         return default
 
     def get_formatted_version(self, force_master: bool = False) -> str:
@@ -98,17 +104,61 @@ class GitVersion(version.SemanticVersion):
         super().validate()
         if self.master_re:
             branch = self.get_branch(self.master_name)
+            # if a master_re is set to parse any master like branches,
+            # any master like branch MUST have a commit distance of 0.
             if self.master_re.match(branch) and self.commit_distance:
                 raise version.VersionParameterError(
                     f'invalid commit distance: {str(self.commit_distance)}'
                     f' for branch: {branch}')
+
+    def ensure_latest(self, name: str) -> bool:
+        all_tags = {}
+        commit = None
+        with subprocess.Popen(['git', 'show-ref', '--tags', '-d'],
+                              stdout=subprocess.PIPE,
+                              universal_newlines=True) as stream:
+            for line in stream.stdout:
+                args = line.strip().split()
+                if len(args) == 2 and args[1].startswith('refs/tags/'):
+                    key = args[1][10:]
+                    if key.endswith('^{}'):
+                        key = key[:-3]
+                        if key == name:
+                            commit = args[0]
+                    if key in all_tags:
+                        all_tags[key] += [args[0]]
+                    else:
+                        all_tags[key] = [args[0]]
+        if not commit:
+            commit = all_tags.get(name)
+            if not commit:
+                raise version.VersionInvalidError(
+                    f'commit for tag "{str(name)}" not found')
+        other = version.SemanticVersion(
+            namespace=self.namespace, max_value=self.max_value,
+            min_fields=self.min_fields, max_fields=self.max_fields)
+        for key, value in all_tags.items():
+            if key != name and commit in value:
+                try:
+                    other.parse(key)
+                    if other > self:
+                        logging.debug('Overriding version "%s" to "%s"',
+                                      str(self), str(other))
+                        self.parse(key)
+                    else:
+                        logging.debug(
+                            'Version "%s" is same commit as "%s" (ignored)',
+                            str(other), str(self))
+                except version.VersionError as exc:
+                    logging.warning('Ignored tag "%s": %s', key, str(exc))
 
     def load(self):
         """Read the current version from a matching git tag.
 
         :raise VersionParameterError: If no version tag was set, yet.
         """
-        with subprocess.Popen(['git', 'describe',
+        # note: git --match argument is a fnmatch and nor a RE.
+        with subprocess.Popen(['git', 'describe', '--tags',
                                f'--match={self.namespace}[0-9]*'],
                               stdout=subprocess.PIPE,
                               universal_newlines=True) as git:
@@ -117,6 +167,7 @@ class GitVersion(version.SemanticVersion):
         self.commit_distance = 0
         self.commit_hash = None
         super().parse(ver)
+        self.ensure_latest(ver)
         if not extra:
             return
         match = COMMIT_INFO_RE.match(extra)

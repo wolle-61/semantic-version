@@ -66,6 +66,9 @@ class SemanticVersion:
         """
         return '.'.join([str(num) for num in self.fields])
 
+    def __lt__(self, other: object) -> bool:
+        return self.fields < other.fields
+
     def get_escaped_version(self) -> str:
         """Get the version as str, including the namespace namespace.
 
@@ -116,6 +119,9 @@ class SemanticVersion:
 
     def validate(self):
         """Validate the current version.
+
+        A version is considered valid if:
+        - there is at least one field.
 
         :raise VersionInvalidError: If the validation failed.
         """

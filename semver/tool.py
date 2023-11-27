@@ -1,4 +1,5 @@
 import argparse
+import logging
 
 from .git_version import GitVersion
 
@@ -7,6 +8,7 @@ def cli():
     parser = argparse.ArgumentParser()
     parser.add_argument('--namespace', default='v',
                         help='The version namespace, default="v"')
+    parser.add_argument('--debug', action='store_true')
     subs = parser.add_subparsers()
     view = subs.add_parser('view', aliases=['show'])
     view.add_argument('--short', action='store_true')
@@ -23,6 +25,8 @@ def cli():
 
 def main():
     args = cli()
+    logging.basicConfig(level=logging.DEBUG
+                        if args.pop('debug', False) else logging.INFO)
     cmd = args.get('cmd', '')
     version = GitVersion(namespace=args.get('namespace'),
                          revision=args.get('revision'))
