@@ -1,7 +1,33 @@
+"""A semantic version tracker for git repositories.
+
+The semantic version is stored as a git tag (simple or annotated)
+which consist of a fixed namespace prefix, followed by the version string.
+The version string may consist of one or more digit groups seperated by '.'
+characters, i.e. '2.0.1.1'. The namespace must not be empty and should not end
+with a digit.
+The default namespace 'v' followed by (at least) a digit makes this version
+tags somewhat unique to any other user defined tags.
+
+Basic rules:
+* The "master" branch should be immediately tagged with an updated version
+  after any merge into master.
+* The "develop" branch should be tagged with a trailing '.0' version to
+  mark the start of a new develop cycle (to add new features, etc).
+  This implies an incremented minor or even major version, too.
+* Only after merging "develop" to "master" (optional via "testing"),
+  the master branch's version gets updated and a new develop cycle
+  may be started.
+
+Any display version from any non-master branch will also add the commit
+distance count as additional version field, together with the branch name
+as text but with slashes removed. Otherwise the version string may enforce
+sub directories when used as part of a filename.
+"""
 import logging
 import os
 import re
 import subprocess
+from pathlib import Path
 from typing import Optional
 
 from . import version
@@ -35,7 +61,10 @@ class GitVersion(version.SemanticVersion):
             support or release branches.
         :param kwargs: Version() setup arguments
         """
-        super().__init__(**kwargs)
+        if 'max_fields' in kwargs:
+            super().__init__(**kwargs)
+        else:
+            super().__init__(max_fields=3, **kwargs)
         self.master_name = master_name
         self.master_re = master_re if isinstance(
             master_re, re.Pattern) else None
@@ -70,7 +99,8 @@ class GitVersion(version.SemanticVersion):
     def get_branch(self, default: Optional[str] = None) -> str:
         """Get the current branch name.
 
-        :param default: The default branch name if a git branch cannot be found.
+        :param default: The default branch name if a git branch
+            cannot be found.
         :raise VERSION_PARAMETER_ERROR: If no git branch was found
             AND default is None.
         """
@@ -106,12 +136,38 @@ class GitVersion(version.SemanticVersion):
             branch = self.get_branch(self.master_name)
             # if a master_re is set to parse any master like branches,
             # any master like branch MUST have a commit distance of 0.
-            if self.master_re.match(branch) and self.commit_distance:
-                raise version.VersionParameterError(
-                    f'invalid commit distance: {str(self.commit_distance)}'
-                    f' for branch: {branch}')
+            if self.master_re.match(branch):
+                if self.fields[-1] == 0:
+                    raise version.VersionInvalidError(
+                        f'The version for branch "{branch}" should '
+                        'not end in ".0"')
+                if self.commit_distance != 0:
+                    raise version.VersionParameterError(
+                        f'invalid commit distance: {str(self.commit_distance)}'
+                        f' for branch: {branch}')
+            elif self.fields[-1] != 0:
+                logging.warning(
+                    'Version "%s" should end with ".0" for branch "%s"',
+                    str(self), branch)
+                if self.commit_distance == 0:
+                    logging.warning(
+                        'The commits should be non zero for branch "%s"',
+                        branch)
 
     def ensure_latest(self, name: str) -> bool:
+        """Ensure we use the latest tag of the same commit.
+
+        Note: the simple algorithm assumes that support or master branches
+        may carry multiple versions for the same commit.
+        To reduce false positives or negatives, a master version tag
+        may be seperated by an empty commit.
+        Any develop branches should be tagged once, only. i.e. at the begin
+        of a develop cycle to add one or more feature branches.
+        Any auxillary branches (i.e. feature, bugfix, hotfix) are never tagged.
+
+        :param name: The current tag found.
+        :return: The highest tag matching the same commit.
+        """
         all_tags = {}
         commit = None
         with subprocess.Popen(['git', 'show-ref', '--tags', '-d'],
@@ -120,11 +176,15 @@ class GitVersion(version.SemanticVersion):
             for line in stream.stdout:
                 args = line.strip().split()
                 if len(args) == 2 and args[1].startswith('refs/tags/'):
-                    key = args[1][10:]
+                    key = Path(args[1]).name
+                    if not version.maybe_version(key, self.namespace):
+                        continue
                     if key.endswith('^{}'):
+                        # i.e. the annotated tag reference
                         key = key[:-3]
                         if key == name:
                             commit = args[0]
+                    # else: the tag itself or even a non-annotated tag.
                     if key in all_tags:
                         all_tags[key] += [args[0]]
                     else:
@@ -134,6 +194,7 @@ class GitVersion(version.SemanticVersion):
             if not commit:
                 raise version.VersionInvalidError(
                     f'commit for tag "{str(name)}" not found')
+            commit = commit[0]
         other = version.SemanticVersion(
             namespace=self.namespace, max_value=self.max_value,
             min_fields=self.min_fields, max_fields=self.max_fields)
