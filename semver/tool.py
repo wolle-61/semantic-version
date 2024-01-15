@@ -20,7 +20,17 @@ def cli():
                       help='Update the field number, default=-1 (last)')
     edit.add_argument('--set', help='Set the version to the string given')
     edit.set_defaults(cmd='edit')
-    return vars(parser.parse_args())
+    (tmp, other) = parser.parse_known_args()
+    tmp = vars(tmp)
+    if not getattr(tmp, 'cmd', None):
+        view = argparse.ArgumentParser(description='version view subparser')
+        view.add_argument('--short', action='store_true')
+        view.add_argument('--revision', default='')
+        view.add_argument('--validate', '--verify', action='store_true')
+        other = vars(view.parse_args(other))
+        tmp.update(other)
+        tmp['cmd'] = 'view'
+    return tmp
 
 
 def main():
@@ -28,8 +38,8 @@ def main():
     logging.basicConfig(level=logging.DEBUG
                         if args.pop('debug', False) else logging.INFO)
     cmd = args.get('cmd', '')
-    version = GitVersion(namespace=args.get('namespace'),
-                         revision=args.get('revision'))
+    version = GitVersion(namespace=args.get('namespace'))
+    version.revision = args.get('revision')
     if cmd == 'edit':
         if args.get('set'):
             version.parse(f'{args.get("namespace")}{args.get("set")}')

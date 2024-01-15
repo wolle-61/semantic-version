@@ -1,3 +1,13 @@
+"""A basic semantic version class.
+
+The semantic version should consist of a fixed namespace prefix,
+followed by the version string itslef.
+The version string may consist of one or more digit groups seperated by '.'
+characters, i.e. '2.0.1.1'. The namespace must not be empty and should not end
+with a digit.
+The version string may be followed by some verbatim text which should be
+of the character set alphanumeric and the special characters "_.+-~" only.
+"""
 import re
 from typing import Optional
 
@@ -6,6 +16,20 @@ DIGIT_GROUP_RE = re.compile(r'^\.(\d+)(.*)$')
 DEFAULT_NAMESPACE = 'v'
 VALID_REVISION_RE = re.compile(r'^[0-9a-z_.+~]+$', re.I)
 VALID_NAMESPACE_RE = re.compile(r'^[0-9a-z_.+-]*[a-z_.+-]$', re.I)
+
+
+def maybe_version(text: str, namespace: str = DEFAULT_NAMESPACE) -> bool:
+    """Test if the text may be a version str.
+
+    :param text: The input text.
+    :param namespace: The namespace prefix.
+    :return: Flag indicating a possible version str.
+        i.e. The :text: has a matching namespace prefix, followed by digits.
+    """
+    text = str(text)
+    namespace = str(namespace) if namespace else DEFAULT_NAMESPACE
+    return text.startswith(namespace) and LEADING_DIGITS_RE.match(
+        text[len(namespace):])
 
 
 class VersionError(RuntimeError):
@@ -26,31 +50,26 @@ class VersionInvalidError(VersionError):
 class SemanticVersion:
 
     def __init__(self, namespace: Optional[str] = None,
-                 revision: Optional[str] = None,
                  max_value: int = 10000, min_fields: int = 1,
                  max_fields: int = 4):
         """Create a semantic version instance.
 
         :param namespace: The optional namespace for all versions
-        :param revision: The optional revision
         :param max_value: The max field value (0: unlimited)
         :param min_fields: The min number of fields
         :param max_fields: The max number of fields (0: unlimited)
-        :raise VersionParameterError: If :namespace: is not a str or ends with digit
+        :raise VersionParameterError: If :namespace: is not a str
+            or ends with digit
         """
         if not namespace:
             namespace = DEFAULT_NAMESPACE
         elif (not isinstance(namespace, str)
               or not VALID_NAMESPACE_RE.match(namespace)):
             raise VersionParameterError(
-                f'namespace="{str(namespace)}" must match "{str(VALID_NAMESPACE_RE)}"')
-        if revision and (not isinstance(revision, str)
-                         or not VALID_REVISION_RE.match(revision)):
-            raise VersionParameterError(
-                f'revision="{str(revision)}" is not "{str(VALID_REVISION_RE)}"')
-        self.revision = revision.lower() if revision else None
+                f'namespace="{str(namespace)}" must match '
+                f'"{str(VALID_NAMESPACE_RE)}"')
+        self._revision = None
         self.namespace = namespace
-        self.text_after_version = None
         self.max_value = int(max_value)
         self.min_fields = int(min_fields) if min_fields else 1
         self.max_fields = int(max_fields)
@@ -58,6 +77,27 @@ class SemanticVersion:
             raise VersionParameterError(
                 f'min_fields={str(min_fields)} must be <= {str(max_fields)}')
         self.fields = [0] * self.min_fields
+
+    @property
+    def revision(self) -> str:
+        """Get the optional revision suffix.
+
+        :return: The optional revision suffix.
+        """
+        return self._revision or ''
+
+    @revision.setter
+    def revision(self, value: str):
+        """Set the revision.
+
+        :param value: The new revision value.
+        """
+        if value and (not isinstance(value, str)
+                      or not VALID_REVISION_RE.match(value)):
+            raise VersionParameterError(
+                f'revision="{str(value)}" is not '
+                f'"{str(VALID_REVISION_RE)}"')
+        self._revision = value.lower() if value else None
 
     def __str__(self) -> str:
         """Get the str representation of the current version.
@@ -67,6 +107,7 @@ class SemanticVersion:
         return '.'.join([str(num) for num in self.fields])
 
     def __lt__(self, other: object) -> bool:
+        """Compare our version against other."""
         return self.fields < other.fields
 
     def get_escaped_version(self) -> str:
@@ -76,10 +117,12 @@ class SemanticVersion:
         """
         return f'{self.namespace}{str(self)}'
 
-    def parse(self, version: str):
+    def parse(self, version: str, revision_sep: str = '-') -> str:
         """Parse a version string.
 
         :param version: The version string to parse
+        :param revision_sep: The seperator for the trailing revision.
+        :return: Any trailing text after the version.
         :raise VersionParameterError: If the version string cannot be parsed
         """
         if version.startswith(self.namespace):
@@ -97,7 +140,10 @@ class SemanticVersion:
                 f'Version "{version}": too many fields, max={self.max_fields}')
         if len(self.fields) < self.min_fields:
             self.fields += [0] * (self.min_fields - len(self.fields))
-        self.text_after_version = text
+        if revision_sep and revision_sep in text:
+            # parse off the optional revision field
+            text, _, self.revision = text.rpartition(revision_sep)
+        return text
 
     def increment(self, field: int = -1):
         """Increment the version number.
@@ -122,6 +168,7 @@ class SemanticVersion:
 
         A version is considered valid if:
         - there is at least one field.
+        - each field's value is 0 <= value <= max_value
 
         :raise VersionInvalidError: If the validation failed.
         """
