@@ -22,7 +22,7 @@ def cli():
     edit.set_defaults(cmd='edit')
     (tmp, other) = parser.parse_known_args()
     tmp = vars(tmp)
-    if not getattr(tmp, 'cmd', None):
+    if not tmp.get('cmd'):
         view = argparse.ArgumentParser(description='version view subparser')
         view.add_argument('--short', action='store_true')
         view.add_argument('--revision', default='')
