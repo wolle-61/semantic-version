@@ -1,21 +1,20 @@
-"""A basic semantic version class.
+"""The simple version class.
 
-The semantic version should consist of a fixed namespace prefix,
-followed by the version string itslef.
+The simple version should consist of a fixed namespace prefix,
+followed by the version string itself.
 The version string may consist of one or more digit groups seperated by '.'
-characters, i.e. '2.0.1.1'. The namespace must not be empty and should not end
-with a digit.
-The version string may be followed by some verbatim text which should be
-of the character set alphanumeric and the special characters "_.+-~" only.
+characters, i.e. '2.0.1.1'.
+The namespace must not be empty and should not end with a digit.
+The version string may be followed by any verbatim text which should be
+of the character set alphanumeric or any special characters ".+-~".
 """
-import re
-from typing import Optional
 
-LEADING_DIGITS_RE = re.compile(r'^(\d+)(.*)$')
-DIGIT_GROUP_RE = re.compile(r'^\.(\d+)(.*)$')
-DEFAULT_NAMESPACE = 'v'
-VALID_REVISION_RE = re.compile(r'^[0-9a-z_.+~]+$', re.I)
-VALID_NAMESPACE_RE = re.compile(r'^[0-9a-z_.+-]*[a-z_.+-]$', re.I)
+import re
+
+LEADING_DIGITS_RE = re.compile(r"^(\d+)(.*)$")
+DIGIT_GROUP_RE = re.compile(r"^\.(\d+)(.*)$")
+DEFAULT_NAMESPACE = "v"
+VALID_NAMESPACE_RE = re.compile(r"^[0-9a-z_:.+-~]*[a-z_:.+-~]$", re.I)
 
 
 def maybe_version(text: str, namespace: str = DEFAULT_NAMESPACE) -> bool:
@@ -28,122 +27,103 @@ def maybe_version(text: str, namespace: str = DEFAULT_NAMESPACE) -> bool:
     """
     text = str(text)
     namespace = str(namespace) if namespace else DEFAULT_NAMESPACE
-    return text.startswith(namespace) and LEADING_DIGITS_RE.match(
-        text[len(namespace):])
+    return text.startswith(namespace) and bool(
+        LEADING_DIGITS_RE.match(text[len(namespace) :])
+    )
 
 
 class VersionError(RuntimeError):
-
     pass
 
 
 class VersionParameterError(VersionError):
-
     pass
 
 
 class VersionInvalidError(VersionError):
-
     pass
 
 
-class SemanticVersion:
-
-    def __init__(self, namespace: Optional[str] = None,
-                 max_value: int = 10000, min_fields: int = 1,
-                 max_fields: int = 4):
+class SimpleVersion:
+    def __init__(
+        self,
+        version: str,
+        namespace: str = DEFAULT_NAMESPACE,
+        max_value: int = 0,
+        min_fields: int = 1,
+        max_fields: int = 0,
+    ):
         """Create a semantic version instance.
 
-        :param namespace: The optional namespace for all versions
+        :param version: The version string.
+        :param namespace: The namespace prefix for all versions
         :param max_value: The max field value (0: unlimited)
         :param min_fields: The min number of fields
         :param max_fields: The max number of fields (0: unlimited)
         :raise VersionParameterError: If :namespace: is not a str
-            or ends with digit
+            or ends with a digit character
         """
         if not namespace:
-            namespace = DEFAULT_NAMESPACE
-        elif (not isinstance(namespace, str)
-              or not VALID_NAMESPACE_RE.match(namespace)):
+            namespace = ""
+        elif not isinstance(namespace, str) or not VALID_NAMESPACE_RE.match(namespace):
             raise VersionParameterError(
-                f'namespace="{str(namespace)}" must match '
-                f'"{str(VALID_NAMESPACE_RE)}"')
-        self._revision = None
+                f'namespace="{str(namespace)}" must match "{str(VALID_NAMESPACE_RE)}"'
+            )
         self.namespace = namespace
         self.max_value = int(max_value)
         self.min_fields = int(min_fields) if min_fields else 1
         self.max_fields = int(max_fields)
         if self.min_fields > self.max_fields:
             raise VersionParameterError(
-                f'min_fields={str(min_fields)} must be <= {str(max_fields)}')
+                f"min_fields={str(min_fields)} must be <= {str(max_fields)}"
+            )
         self.fields = [0] * self.min_fields
+        self.extra = ""
+        if version:
+            self.parse(version)
 
-    @property
-    def revision(self) -> str:
-        """Get the optional revision suffix.
-
-        :return: The optional revision suffix.
-        """
-        return self._revision or ''
-
-    @revision.setter
-    def revision(self, value: str):
-        """Set the revision.
-
-        :param value: The new revision value.
-        """
-        if value and (not isinstance(value, str)
-                      or not VALID_REVISION_RE.match(value)):
-            raise VersionParameterError(
-                f'revision="{str(value)}" is not '
-                f'"{str(VALID_REVISION_RE)}"')
-        self._revision = value.lower() if value else None
+    def clear(self):
+        self.fields = [0] * self.min_fields
+        self.extra = ""
 
     def __str__(self) -> str:
         """Get the str representation of the current version.
 
         :return: The current version as str.
         """
-        return '.'.join([str(num) for num in self.fields])
-
-    def __lt__(self, other: object) -> bool:
-        """Compare our version against other."""
-        return self.fields < other.fields
+        return ".".join([str(num) for num in self.fields]) + self.extra
 
     def get_escaped_version(self) -> str:
         """Get the version as str, including the namespace namespace.
 
         :return: The current version prefixed by the :namespace:.
         """
-        return f'{self.namespace}{str(self)}'
+        return f"{self.namespace}{str(self)}"
 
-    def parse(self, version: str, revision_sep: str = '-') -> str:
+    def parse(self, version: str) -> None:
         """Parse a version string.
 
         :param version: The version string to parse
-        :param revision_sep: The seperator for the trailing revision.
-        :return: Any trailing text after the version.
         :raise VersionParameterError: If the version string cannot be parsed
         """
         if version.startswith(self.namespace):
-            version = version[len(self.namespace):]
+            version = version[len(self.namespace) :]
         last_match = LEADING_DIGITS_RE.match(version)
         if not last_match:
             raise VersionParameterError(f'Invalid version string: "{version}"')
         self.fields = []
+        text = ""
         while last_match:
             self.fields += [int(last_match.group(1))]
             text = last_match.group(2)
             last_match = DIGIT_GROUP_RE.match(text)
         if self.max_fields and len(self.fields) > self.max_fields:
             raise VersionParameterError(
-                f'Version "{version}": too many fields, max={self.max_fields}')
+                f'Version "{version}": too many fields, max={self.max_fields}'
+            )
         if len(self.fields) < self.min_fields:
             self.fields += [0] * (self.min_fields - len(self.fields))
-        if revision_sep and revision_sep in text:
-            # parse off the optional revision field
-            text, _, self.revision = text.rpartition(revision_sep)
-        return text
+        self.extra = text
 
     def increment(self, field: int = -1):
         """Increment the version number.
@@ -156,7 +136,7 @@ class SemanticVersion:
         if field < 0:
             field += len(self.fields)
         if field < 0 or field >= len(self.fields):
-            raise VersionParameterError('field index out of range')
+            raise VersionParameterError("field index out of range")
         self.fields[field] += 1
         field += 1
         while field < len(self.fields):
@@ -173,12 +153,16 @@ class SemanticVersion:
         :raise VersionInvalidError: If the validation failed.
         """
         if not self.fields:
-            raise VersionInvalidError('empty version')
+            raise VersionInvalidError("empty version")
         for index, value in enumerate(self.fields):
-            if (not isinstance(value, int) or value < 0
-                    or (self.max_value and value > self.max_value)):
+            if (
+                not isinstance(value, int)
+                or value < 0
+                or (self.max_value and value > self.max_value)
+            ):
                 raise VersionInvalidError(
-                    f'version[{index}]={str(value)} is out of range')
+                    f"version[{index}]={str(value)} is out of range"
+                )
 
     def load(self):
         """Load the version from permanent storage.

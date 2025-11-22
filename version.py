@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-from semver.tool import main
-
+from simple_version.tool import main
 
 main()
