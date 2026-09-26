@@ -4,11 +4,6 @@ import logging
 from .git_version import GitVersion
 
 
-def add_view_options(view: argparse.ArgumentParser):
-    view.add_argument("--short", action="store_true")
-    view.add_argument("--validate", "--verify", dest="validate", action="store_true")
-
-
 def cli():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -17,7 +12,8 @@ def cli():
     parser.add_argument("--debug", action="store_true")
     subs = parser.add_subparsers()
     view = subs.add_parser("view", aliases=["show"])
-    add_view_options(view)
+    view.add_argument("--short", action="store_true")
+    view.add_argument("--validate", "--verify", dest="validate", action="store_true")
     view.set_defaults(cmd="view")
     cmd = subs.add_parser("update")
     cmd.add_argument(
@@ -27,15 +23,10 @@ def cli():
     cmd = subs.add_parser("set")
     cmd.add_argument("version", help="Set the version to the string given")
     cmd.set_defaults(cmd="set")
-    tmp, other = parser.parse_known_args()
-    tmp = vars(tmp)
-    if not tmp.get("cmd"):
-        view = argparse.ArgumentParser(description="version view subparser")
-        add_view_options(view)
-        other = vars(view.parse_args(other))
-        tmp.update(other)
-        tmp["cmd"] = "view"
-    return tmp
+    args = vars(parser.parse_args())
+    if not args.get("cmd"):
+        args['cmd'] = "view"
+    return args
 
 
 def main():

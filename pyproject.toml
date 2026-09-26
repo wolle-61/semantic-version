@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "semver"
+version = "0.1.0"
+description = "Semantic versioning tool for git repositories"
+authors = [{name = "Author", email = "author@example.com"}]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["simple_version*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v"
+# Add the current directory to Python path so modules can be imported
+pythonpath = ["."]

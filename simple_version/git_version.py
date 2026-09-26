@@ -42,7 +42,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 from .version import (
     SimpleVersion,
@@ -51,6 +51,9 @@ from .version import (
     VersionParameterError,
     maybe_version,
 )
+
+Logger = logging.getLogger()
+ENCODING = 'utf-8'
 
 # git describe output looks like:
 # VERSION - DISTANCE - HASH i.e. "v1.2.0-4-geeabcc7" with:
@@ -66,7 +69,7 @@ COMMIT_INFO_RE = re.compile(r"^(\d+)-g([\da-f]+)$")
 # - "support" or "release" or "rel" followed by an optional group of any characters
 #   started by "-", followed by a final "-" and one or more "." separated groups of digits.
 #   i.e. "support-1", "support-PRODUCT-1.12"
-MASTER_PATTERN = rf"^(master|main|(support|rel(ease)?)(-.*)?-\d+(\.\d+)*)$"
+MASTER_PATTERN = r"^(master|main|(support|rel(ease)?)(-.*)?-\d+(\.\d+)*)$"
 
 
 class GitVersion(SimpleVersion):
@@ -107,11 +110,13 @@ class GitVersion(SimpleVersion):
         else:
             try:
                 content = subprocess.check_output(
-                    ["git", "symbolic-ref", "--short", "HEAD"], universal_newlines=True
+                    ["git", "symbolic-ref", "--short", "HEAD"],
+                    universal_newlines=True,
+                    encoding=ENCODING,
                 )
                 self._git_branch = content.splitlines()[0].strip() if content else ""
             except (subprocess.CalledProcessError, FileNotFoundError) as err:
-                logging.warning('Unable to determine the git branch: "%s"', str(err))
+                Logger.warning('Unable to determine the git branch: "%s"', str(err))
                 self._git_branch = ""
         if not build_number:
             # get the default build number from the environment
@@ -199,7 +204,7 @@ class GitVersion(SimpleVersion):
                         raise VersionInvalidError(
                             f'The version for branch "{branch}" should not end in ".0"'
                         )
-                    logging.warning(
+                    Logger.warning(
                         'version "%s" for branch "%s" ends in ".0"', str(self), branch
                     )
                 if self.commit_distance != 0:
@@ -208,17 +213,17 @@ class GitVersion(SimpleVersion):
                     )
             else:
                 if self.fields[-1] != 0:
-                    logging.warning(
+                    Logger.warning(
                         'Version "%s" should end in ".0" for branch "%s"',
                         str(self),
                         branch,
                     )
                 if self.commit_distance == 0:
-                    logging.warning(
+                    Logger.warning(
                         'The commit distance should not be zero for branch "%s"', branch
                     )
 
-    def _parse_tag_refs(self, name: str, content: str) -> Tuple[dict, str]:
+    def _parse_tag_refs(self, name: str, content: str) -> tuple:
         """Helper for ensure_latest to parse the tag refs as python dict.
 
         :param name: The name of the version tag.
@@ -258,18 +263,18 @@ class GitVersion(SimpleVersion):
                     other = self.to_simple_version(key)
                     if other > self:
                         # tag `key` names a higher version of the same commit.
-                        logging.debug(
+                        Logger.debug(
                             'Overriding version "%s" to "%s"', str(self), str(other)
                         )
                         self.parse(key)
                     else:
-                        logging.debug(
+                        Logger.debug(
                             'Version "%s" is same or less than "%s" (ignored)',
                             str(other),
                             str(self),
                         )
                 except VersionError as exc:
-                    logging.warning('Ignored unparsable tag "%s": %s', key, str(exc))
+                    Logger.warning('Ignored unparsable tag "%s": %s', key, str(exc))
 
     def ensure_latest(self, name: str):
         """Ensure we use the latest tag of the same commit.
@@ -301,7 +306,9 @@ class GitVersion(SimpleVersion):
             # `SHA1 TAG_PATH` where `TAG_PATH` ends with a verbatim "^{}" to
             # identify an annotated tag reference.
             content = subprocess.check_output(
-                ["git", "show-ref", "--tags", "-d"], universal_newlines=True
+                ["git", "show-ref", "--tags", "-d"],
+                universal_newlines=True,
+                encoding=ENCODING,
             )
         except subprocess.CalledProcessError:
             content = ""
@@ -311,7 +318,7 @@ class GitVersion(SimpleVersion):
             if not commit:
                 raise VersionInvalidError(f'commit for tag "{str(name)}" not found')
             commit = commit[0]
-            logging.warning('fallback to commit "%s" for tag "%s"', commit, name)
+            Logger.warning('fallback to commit "%s" for tag "%s"', commit, name)
         self._update_version_from_tag_refs(all_tags, name, commit)
 
     def load(self):
@@ -324,6 +331,7 @@ class GitVersion(SimpleVersion):
             content = subprocess.check_output(
                 ["git", "describe", "--tags", f"--match={self.namespace}[0-9]*"],
                 universal_newlines=True,
+                encoding=ENCODING,
             )
             describe = content.splitlines()[0].strip() if content else ""
         except (FileNotFoundError, subprocess.CalledProcessError) as err:

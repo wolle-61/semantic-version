@@ -47,7 +47,7 @@ class VersionInvalidError(VersionError):
 class SimpleVersion:
     def __init__(
         self,
-        version: str,
+        version: str = '',
         namespace: str = DEFAULT_NAMESPACE,
         max_value: int = 0,
         min_fields: int = 1,
