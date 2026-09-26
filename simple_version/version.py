@@ -2,11 +2,11 @@
 
 The simple version should consist of a fixed namespace prefix,
 followed by the version string itself.
-The version string may consist of one or more digit groups seperated by '.'
+The version string may consist of one or more digit groups separated by '.'
 characters, i.e. '2.0.1.1'.
-The namespace must not be empty and should not end with a digit.
+The `namespace` must not be empty and should not end with a digit.
 The version string may be followed by any verbatim text which should be
-of the character set alphanumeric or any special characters ".+-~".
+of the character set alphanumeric or any special characters "_.+-~".
 """
 
 import re
@@ -14,7 +14,7 @@ import re
 LEADING_DIGITS_RE = re.compile(r"^(\d+)(.*)$")
 DIGIT_GROUP_RE = re.compile(r"^\.(\d+)(.*)$")
 DEFAULT_NAMESPACE = "v"
-VALID_NAMESPACE_RE = re.compile(r"^[0-9a-z_:.+-~]*[a-z_:.+-~]$", re.I)
+VALID_NAMESPACE_RE = re.compile(r"^[0-9a-z_.+~-]*[a-z_.+~-]$", re.I)
 
 
 def maybe_version(text: str, namespace: str = DEFAULT_NAMESPACE) -> bool:
@@ -73,7 +73,7 @@ class SimpleVersion:
         self.max_value = int(max_value)
         self.min_fields = int(min_fields) if min_fields else 1
         self.max_fields = int(max_fields)
-        if self.min_fields > self.max_fields:
+        if self.max_fields and self.min_fields > self.max_fields:
             raise VersionParameterError(
                 f"min_fields={str(min_fields)} must be <= {str(max_fields)}"
             )
@@ -91,10 +91,42 @@ class SimpleVersion:
 
         :return: The current version as str.
         """
-        return ".".join([str(num) for num in self.fields]) + self.extra
+        return ".".join([str(num) for num in self.fields])
+
+    def to_simple_version(self, version):
+        """Convert a semantic version string to a simplified version.
+
+        The version object will inherit all parameters from the current version object.
+        If `version` is a SimpleVersion object it will be returned as-is.
+
+        :param version: The semantic version string to convert
+        :return: The version as SimpleVersion object.
+        :raise VersionParameterError: If the parameter `version` is neither a SimpleVersion object nor a string.
+        :raise VersionParameterError: If the parameter `version` string cannot be parsed into a SimpleVersion object.
+        """
+        if isinstance(version, str):
+            return SimpleVersion(
+                version,
+                namespace=self.namespace,
+                max_value=self.max_value,
+                min_fields=self.min_fields,
+                max_fields=self.max_fields,
+            )
+        if isinstance(version, SimpleVersion):
+            return version
+        raise VersionParameterError("Parameter must be `SimpleVersion` or `str`")
+
+    def __lt__(self, other) -> bool:
+        return self.fields < self.to_simple_version(other).fields
+
+    def __gt__(self, other) -> bool:
+        return self.fields > self.to_simple_version(other).fields
+
+    def __eq__(self, other) -> bool:
+        return self.fields == self.to_simple_version(other).fields
 
     def get_escaped_version(self) -> str:
-        """Get the version as str, including the namespace namespace.
+        """Get the version as str, including the namespace.
 
         :return: The current version prefixed by the :namespace:.
         """
@@ -103,9 +135,10 @@ class SimpleVersion:
     def parse(self, version: str) -> None:
         """Parse a version string.
 
-        :param version: The version string to parse
+        :param version: The version string to parse, a leading `namespace` is optional.
         :raise VersionParameterError: If the version string cannot be parsed
         """
+        # strip any `namespace` prefix if present
         if version.startswith(self.namespace):
             version = version[len(self.namespace) :]
         last_match = LEADING_DIGITS_RE.match(version)
@@ -168,7 +201,7 @@ class SimpleVersion:
         """Load the version from permanent storage.
 
         This function has to be implemented by a child class.
-        I.e. for git this may read the closest version tag.
+        I.e. for git this may read the nearest version tag.
         """
         raise NotImplementedError()
 
