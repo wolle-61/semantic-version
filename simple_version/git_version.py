@@ -8,7 +8,7 @@ with a digit.
 The default namespace 'v' followed by (at least) a digit makes this version
 tags unique to any other user defined tags.
 
-Rules for permanent develop branches:
+The multi branch workflow:
 * The "master" branch should be immediately tagged with an updated version
   after any merge into master.
 * The "develop" branch should be tagged with a trailing '.0' version to
@@ -23,7 +23,7 @@ distance count as additional version field, together with the branch name
 as text but with slashes removed. Otherwise, the version string may enforce
 subdirectories when used as part of a filename.
 
-Rules for single trunk approach:
+The single trunk workflow:
 * The "main" branch is kept as single source of truth. If all features are merged,
   a new version should be tagged and deployed.
 * Any feature branch is based on the "main" branch.
@@ -35,25 +35,22 @@ Rules for single trunk approach:
   A known commit in "main" is either:
   * A tagged version OR
   * Any valid SHA1 of the "main" branch (to be searched via `git log`)
+
+Both workflows may use additional support or release branches.
 """
 
 import logging
-import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Optional
 
-from .version import (
-    SimpleVersion,
-    VersionError,
-    VersionInvalidError,
-    VersionParameterError,
-    maybe_version,
-)
+from .constants import ENCODING
+from .exceptions import VersionError
+from .util import maybe_version
+from .version import SimpleVersion
 
 Logger = logging.getLogger()
-ENCODING = 'utf-8'
 
 # git describe output looks like:
 # VERSION - DISTANCE - HASH i.e. "v1.2.0-4-geeabcc7" with:
@@ -72,58 +69,132 @@ COMMIT_INFO_RE = re.compile(r"^(\d+)-g([\da-f]+)$")
 MASTER_PATTERN = r"^(master|main|(support|rel(ease)?)(-.*)?-\d+(\.\d+)*)$"
 
 
+class GitTagManager:
+    def __init__(self, namespace: str):
+        self.namespace = namespace
+
+    def _parse_tags(self, tag_name: str, content: str):
+        all_tags = {}
+        commit = ""
+        for line in content.splitlines():
+            args = line.strip().split()
+            if len(args) == 2 and args[1].startswith("refs/tags/"):
+                key = Path(args[1]).name
+                if not maybe_version(key, self.namespace):
+                    continue
+                if key.endswith("^{}"):
+                    # i.e. the annotated tag reference
+                    key = key[:-3]
+                    if key == tag_name:
+                        commit = args[0]
+                # else: the tag itself or even a non-annotated tag.
+                if key in all_tags:
+                    all_tags[key].append(args[0])
+                else:
+                    all_tags[key] = [args[0]]
+        return all_tags, commit
+
+    def find_tag_commit(self, tag_name: str) -> str:
+        """Find commit hash for a tag."""
+        ref = SimpleVersion(tag_name.removeprefix(self.namespace))
+        all_tags = {}
+        try:
+            content = subprocess.check_output(
+                ["git", "show-ref", "--tags", "-d"],
+                text=True,
+            )
+            all_tags, commit = self._parse_tags(tag_name, content or "")
+            for key, value in all_tags.items():
+                if key != tag_name and commit in value:
+                    try:
+                        other = ref.to_simple_version(key)
+                        if other > ref:
+                            # tag `key` names a higher version of the same commit.
+                            Logger.debug(
+                                'Overriding version "%s" to "%s"', str(ref), str(other)
+                            )
+                            ref = other
+                        else:
+                            Logger.debug(
+                                'Version "%s" is same or less than "%s" (ignored)',
+                                str(other),
+                                str(ref),
+                            )
+                    except VersionError as exc:
+                        Logger.warning('Ignored unparsable tag "%s": %s', key, str(exc))
+
+        except subprocess.CalledProcessError as exc:
+            raise VersionError(f'Commit for tag "{tag_name}" not found: "{str(exc)}"')
+
+        return str(ref)
+
+    @staticmethod
+    def create_tag(version: str, message: str) -> None:
+        """Create git tag."""
+        cmd = ["git", "tag", "-a", "-m", f"Version: {message}", version]
+        try:
+            subprocess.run(cmd, check=True)
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            raise VersionError(f"Unable to create tag '{version}'") from exc
+
+
 class GitVersion(SimpleVersion):
     def __init__(
         self,
         *args,
-        build_number: Optional[str] = None,
-        branch: Optional[str] = None,
+        branch: str = "",
+        build_number: int = 0,
         master_pattern: str = MASTER_PATTERN,
-        is_strict: bool = False,
+        is_single_trunk: bool = True,
         **kwargs,
     ):
         """Create a git version instance.
 
-        :param build_number: The optional build_number override.
-            If unset or 0, the build_number is read from the environment
-            variable "BUILD_NUMBER".
-            If no build number is available the fallback default is 0.
         :param branch: The optional branch override.
+        :param build_number: The optional build_number.
         :param master_pattern: A pattern to compiled as RE to match any
             master like branch which includes any support or release branches.
+        :param is_single_trunk: Boolean flag to enable validation for single trunk
+            instead of multi branch mode.
         :param kwargs: Version() set up arguments
         """
-        if "max_fields" in kwargs:
-            super().__init__(*args, **kwargs)
-        else:
-            super().__init__(*args, max_fields=3, **kwargs)
+        if not isinstance(branch, str):
+            raise TypeError("Parameter `branch` must be str.")
+        if not isinstance(build_number, int):
+            raise TypeError("Parameter `build_number` must be int.")
+
+        super().__init__(*args, **kwargs)
         self.master_re = (
             re.compile(master_pattern) if isinstance(master_pattern, str) else None
         )
         self.commit_distance = 0
         self.commit_hash = None
-        self.is_strict = is_strict
-        # note: ignore exitcode, may not have a valid branch name
-        # or the directory does not contain a git repository
+        self.is_single_trunk = bool(is_single_trunk)
+        self._branch = branch
+        self.build_number = build_number
+
+    def get_git_branch(self, default: str = "") -> str:
+        """Get current git branch safely."""
+        if self._branch:
+            return self._branch
+
+        try:
+            result = subprocess.check_output(
+                ["git", "symbolic-ref", "--short", "HEAD"],
+                text=True,
+                encoding=ENCODING,
+            )
+            branch = result.splitlines()[0] if result else ""
+            if branch:
+                self._branch = branch
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            Logger.warning("Unable to determine git branch")
+            branch = ""
         if branch:
-            self._git_branch = branch
-        else:
-            try:
-                content = subprocess.check_output(
-                    ["git", "symbolic-ref", "--short", "HEAD"],
-                    universal_newlines=True,
-                    encoding=ENCODING,
-                )
-                self._git_branch = content.splitlines()[0].strip() if content else ""
-            except (subprocess.CalledProcessError, FileNotFoundError) as err:
-                Logger.warning('Unable to determine the git branch: "%s"', str(err))
-                self._git_branch = ""
-        if not build_number:
-            # get the default build number from the environment
-            build_number = os.getenv("BUILD_NUMBER")
-        self.build_number = (
-            int(build_number) if (build_number and build_number.isdigit()) else 0
-        )
+            return branch
+        if default:
+            return default
+        raise VersionError("Unable to fetch the current branch")
 
     @staticmethod
     def safe_str(text: str) -> str:
@@ -136,20 +207,6 @@ class GitVersion(SimpleVersion):
         """
         value = re.sub(r"[^\w_]", "-", text)
         return re.sub(r"--+", "-", value)
-
-    def get_branch(self, default: str = "") -> str:
-        """Get the current branch name.
-
-        :param default: The default branch name if a git branch
-            cannot be found.
-        :raise VERSION_PARAMETER_ERROR: If no git branch was found
-            AND default is empty or unset.
-        """
-        if self._git_branch:
-            return self._git_branch
-        if not default:
-            raise VersionParameterError("Unable to fetch the git branch")
-        return default
 
     def is_master_like(self, branch: str) -> bool:
         """Test if a branch name matches a "master" branch.
@@ -173,108 +230,47 @@ class GitVersion(SimpleVersion):
 
         :return: The formatted version str.
         """
-        ver = str(self)
-        branch = self.get_branch()
-        if self.is_master_like(branch):
-            want_branch = False if want_branch is None else want_branch
-            want_build = False if want_build is None else want_build
-        else:
-            want_branch = True if want_branch is None else want_branch
-            want_build = True if want_build is None else want_build
+        branch = self.get_git_branch()
+        is_master = self.is_master_like(branch)
+        if want_branch is None:
+            want_branch = not is_master
+        if want_build is None:
+            want_build = not is_master
+
+        version_parts = [str(self)]
         if want_branch:
-            ver += f"-{self.safe_str(branch)}"
+            version_parts.append(self.safe_str(branch).lower())
         if self.commit_distance:
-            # Add the non-zero commit distance with a leading "-c":
-            ver += f"-c{str(self.commit_distance)}"
+            version_parts.append(f"c{self.commit_distance:d}")
         if want_build and self.build_number:
-            # Add the non-zero build number with a leading "-b":
-            ver += f"-b{str(self.build_number)}"
-        return ver.lower()
+            version_parts.append(f"b{self.build_number:d}")
+
+        return "-".join(version_parts)
 
     def validate(self):
         """Validate the current version."""
         super().validate()
-        if self.master_re:
-            branch = self.get_branch()
-            # if a master_re is set to parse any master like branches,
-            # any master like branch MUST have a commit distance of 0.
-            if self.is_master_like(branch):
-                if self.fields[-1] == 0:
-                    if self.is_strict:
-                        raise VersionInvalidError(
-                            f'The version for branch "{branch}" should not end in ".0"'
-                        )
-                    Logger.warning(
-                        'version "%s" for branch "%s" ends in ".0"', str(self), branch
-                    )
-                if self.commit_distance != 0:
-                    raise VersionInvalidError(
-                        f'The commit distance on "{branch}" must be 0'
-                    )
-            else:
-                if self.fields[-1] != 0:
-                    Logger.warning(
-                        'Version "%s" should end in ".0" for branch "%s"',
-                        str(self),
-                        branch,
-                    )
-                if self.commit_distance == 0:
-                    Logger.warning(
-                        'The commit distance should not be zero for branch "%s"', branch
-                    )
+        branch = self.get_git_branch()
+        if self.is_master_like(branch):
+            self._validate_master_branch(branch)
+        else:
+            self._validate_other_branch(branch)
 
-    def _parse_tag_refs(self, name: str, content: str) -> tuple:
-        """Helper for ensure_latest to parse the tag refs as python dict.
+    def _validate_master_branch(self, branch: str):
+        if self.fields[-1] == 0 and not self.is_single_trunk:
+            raise VersionError(
+                f'The version for branch "{branch}" must not end in ".0"'
+            )
+        if self.commit_distance != 0:
+            raise VersionError(f'The commit distance on "{branch}" must be 0')
 
-        :param name: The name of the version tag.
-        :param content: The content of the command `git show-ref --tags -d`.
-        :return: A tuple of a dict with all tag refs and the git commit ID.
-        """
-        all_tags = {}
-        commit = ""
-        for line in content.splitlines():
-            args = line.strip().split()
-            if len(args) == 2 and args[1].startswith("refs/tags/"):
-                key = Path(args[1]).name
-                if not maybe_version(key, self.namespace):
-                    continue
-                if key.endswith("^{}"):
-                    # i.e. the annotated tag reference
-                    key = key[:-3]
-                    if key == name:
-                        commit = args[0]
-                # else: the tag itself or even a non-annotated tag.
-                if key in all_tags:
-                    all_tags[key] += [args[0]]
-                else:
-                    all_tags[key] = [args[0]]
-        return all_tags, commit
-
-    def _update_version_from_tag_refs(self, all_tags: dict, name: str, commit: str):
-        """Update the current version to the highest version tag matching.
-
-        :param all_tags: A dict with all tag refs and the git commit ID.
-        :param name: The name of the version tag.
-        :param commit: The git commit ID associated with `name`.
-        """
-        for key, value in all_tags.items():
-            if key != name and commit in value:
-                try:
-                    other = self.to_simple_version(key)
-                    if other > self:
-                        # tag `key` names a higher version of the same commit.
-                        Logger.debug(
-                            'Overriding version "%s" to "%s"', str(self), str(other)
-                        )
-                        self.parse(key)
-                    else:
-                        Logger.debug(
-                            'Version "%s" is same or less than "%s" (ignored)',
-                            str(other),
-                            str(self),
-                        )
-                except VersionError as exc:
-                    Logger.warning('Ignored unparsable tag "%s": %s', key, str(exc))
+    def _validate_other_branch(self, branch: str):
+        if self.fields[-1] != 0 and not self.is_single_trunk:
+            raise VersionError(f'The version for branch "{branch}" must end in ".0"')
+        if self.commit_distance == 0:
+            Logger.warning(
+                'The commit distance should not be zero for branch "%s"', branch
+            )
 
     def ensure_latest(self, name: str):
         """Ensure we use the latest tag of the same commit.
@@ -301,57 +297,46 @@ class GitVersion(SimpleVersion):
         :param name: The current tag found.
         :return: The highest tag matching the same commit.
         """
-        try:
-            # list tag refs (available since git 2.11 - debian stretch) like:
-            # `SHA1 TAG_PATH` where `TAG_PATH` ends with a verbatim "^{}" to
-            # identify an annotated tag reference.
-            content = subprocess.check_output(
-                ["git", "show-ref", "--tags", "-d"],
-                universal_newlines=True,
-                encoding=ENCODING,
-            )
-        except subprocess.CalledProcessError:
-            content = ""
-        all_tags, commit = self._parse_tag_refs(name, content)
-        if not commit:
-            commit = all_tags.get(name)
-            if not commit:
-                raise VersionInvalidError(f'commit for tag "{str(name)}" not found')
-            commit = commit[0]
-            Logger.warning('fallback to commit "%s" for tag "%s"', commit, name)
-        self._update_version_from_tag_refs(all_tags, name, commit)
+        tag = GitTagManager(self.namespace)
+        ver = tag.find_tag_commit(name)
+        self.parse(ver)
 
-    def load(self):
-        """Read the current version from a matching git tag.
-
-        :raise VersionParameterError: If no version tag was set.
-        """
-        # note: git --match argument is a `fnmatch` and not a RE.
-        try:
-            content = subprocess.check_output(
-                ["git", "describe", "--tags", f"--match={self.namespace}[0-9]*"],
-                universal_newlines=True,
-                encoding=ENCODING,
-            )
-            describe = content.splitlines()[0].strip() if content else ""
-        except (FileNotFoundError, subprocess.CalledProcessError) as err:
-            raise VersionParameterError("No version found") from err
-        self.commit_distance = 0
-        self.commit_hash = None
-        super().parse(describe)
-        extra = self.extra
-        self.extra = ""
-        self.ensure_latest(self.get_escaped_version())
-        if not extra.startswith("-"):
-            if extra:
-                raise VersionParameterError(f'Malformed version "{describe}"')
-            return
-        extra = extra[1:]
-        match = COMMIT_INFO_RE.match(extra)
+    def _parse_commit_info(self, commit_info: str):
+        match = COMMIT_INFO_RE.match(commit_info)
         if not match:
-            raise VersionParameterError(f'Malformed version: "{describe}"')
+            raise VersionError(f'Malformed version: "{commit_info}"')
         self.commit_distance = int(match.group(1))
         self.commit_hash = match.group(2)
+
+    def _parse_version_string(self, version_str: str):
+        """Parse git version string into components."""
+        # Clear separation of concerns
+        self.commit_distance = 0
+        self.commit_hash = None
+
+        super().parse(version_str)
+
+        # Handle extra commit info separately
+        if self.extra and self.extra.startswith("-"):
+            self._parse_commit_info(self.extra[1:])
+
+        # Ensure latest tag for same commit
+        self.ensure_latest(self.get_escaped_version())
+
+    def load(self):
+        """Load version from git tag."""
+        try:
+            # Use proper git describe with error handling
+            result = subprocess.check_output(
+                ["git", "describe", "--tags", f"--match={self.namespace}[0-9]*"],
+                text=True,
+                encoding=ENCODING,
+            )
+
+            version_str = result.splitlines()[0] if result else ""
+            self._parse_version_string(version_str)
+        except (FileNotFoundError, subprocess.CalledProcessError) as err:
+            raise VersionError(f"No version tag found: {str(err)}") from err
 
     def save(self):
         """Save the updated version as new git tag.
@@ -360,8 +345,5 @@ class GitVersion(SimpleVersion):
         is NOT allowed.
         """
         name = self.get_escaped_version()
-        cmd = ["git", "tag", "-a", "-m", f"Version: {str(self)}", name]
-        try:
-            subprocess.run(cmd, check=True)
-        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
-            raise VersionParameterError(f'Unable to add git tag "{name}"') from exc
+        tag = GitTagManager(self.namespace)
+        tag.create_tag(name, f"Version: {str(self)}")

@@ -4,54 +4,31 @@ The simple version should consist of a fixed namespace prefix,
 followed by the version string itself.
 The version string may consist of one or more digit groups separated by '.'
 characters, i.e. '2.0.1.1'.
+
 The `namespace` must not be empty and should not end with a digit.
 The version string may be followed by any verbatim text which should be
 of the character set alphanumeric or any special characters "_.+-~".
+
+Note: assume a minimum python version of 3.9
 """
 
-import re
-
-LEADING_DIGITS_RE = re.compile(r"^(\d+)(.*)$")
-DIGIT_GROUP_RE = re.compile(r"^\.(\d+)(.*)$")
-DEFAULT_NAMESPACE = "v"
-VALID_NAMESPACE_RE = re.compile(r"^[0-9a-z_.+~-]*[a-z_.+~-]$", re.I)
-
-
-def maybe_version(text: str, namespace: str = DEFAULT_NAMESPACE) -> bool:
-    """Test if the text may be a version str.
-
-    :param text: The input text.
-    :param namespace: The namespace prefix.
-    :return: Flag indicating a possible version str.
-        i.e. The :text: has a matching namespace prefix, followed by digits.
-    """
-    text = str(text)
-    namespace = str(namespace) if namespace else DEFAULT_NAMESPACE
-    return text.startswith(namespace) and bool(
-        LEADING_DIGITS_RE.match(text[len(namespace) :])
-    )
-
-
-class VersionError(RuntimeError):
-    pass
-
-
-class VersionParameterError(VersionError):
-    pass
-
-
-class VersionInvalidError(VersionError):
-    pass
+from .constants import (
+    DEFAULT_NAMESPACE,
+    DIGIT_GROUP_RE,
+    LEADING_DIGITS_RE,
+    VALID_NAMESPACE_RE,
+)
+from .exceptions import VersionError, VersionParameterError
 
 
 class SimpleVersion:
     def __init__(
         self,
-        version: str = '',
+        version: str = "",
         namespace: str = DEFAULT_NAMESPACE,
         max_value: int = 0,
         min_fields: int = 1,
-        max_fields: int = 0,
+        max_fields: int = 3,
     ):
         """Create a semantic version instance.
 
@@ -61,7 +38,7 @@ class SimpleVersion:
         :param min_fields: The min number of fields
         :param max_fields: The max number of fields (0: unlimited)
         :raise VersionParameterError: If :namespace: is not a str
-            or ends with a digit character
+            or does not mtahc the RE `VALID_NAMESPACE_RE`.
         """
         if not namespace:
             namespace = ""
@@ -69,13 +46,25 @@ class SimpleVersion:
             raise VersionParameterError(
                 f'namespace="{str(namespace)}" must match "{str(VALID_NAMESPACE_RE)}"'
             )
+        if not isinstance(max_value, int) or max_value < 0:
+            raise VersionParameterError(
+                f"max_value={str(max_value)} must be a positive int"
+            )
+        if not isinstance(min_fields, int) or min_fields < 1:
+            raise VersionParameterError(
+                f"min_fields={str(min_fields)} must be an int >= 1"
+            )
+        if not isinstance(max_fields, int) or max_fields < 0:
+            raise VersionParameterError(
+                f"max_fields={str(max_fields)} mut be a positive int"
+            )
         self.namespace = namespace
         self.max_value = int(max_value)
-        self.min_fields = int(min_fields) if min_fields else 1
+        self.min_fields = int(min_fields) if min_fields and int(min_fields) > 0 else 1
         self.max_fields = int(max_fields)
         if self.max_fields and self.min_fields > self.max_fields:
             raise VersionParameterError(
-                f"min_fields={str(min_fields)} must be <= {str(max_fields)}"
+                f"min_fields={min_fields:d} must be <= max_fields={max_fields:d}"
             )
         self.fields = [0] * self.min_fields
         self.extra = ""
@@ -139,8 +128,7 @@ class SimpleVersion:
         :raise VersionParameterError: If the version string cannot be parsed
         """
         # strip any `namespace` prefix if present
-        if version.startswith(self.namespace):
-            version = version[len(self.namespace) :]
+        version = version.removeprefix(self.namespace)
         last_match = LEADING_DIGITS_RE.match(version)
         if not last_match:
             raise VersionParameterError(f'Invalid version string: "{version}"')
@@ -170,7 +158,12 @@ class SimpleVersion:
             field += len(self.fields)
         if field < 0 or field >= len(self.fields):
             raise VersionParameterError("field index out of range")
-        self.fields[field] += 1
+        value = self.fields[field] + 1
+        if self.max_value > 0 and value > self.max_value:
+            raise VersionError(
+                f"cannot increment field {field:d} above max value {self.max_value:d}"
+            )
+        self.fields[field] = value
         field += 1
         while field < len(self.fields):
             self.fields[field] = 0
@@ -183,18 +176,18 @@ class SimpleVersion:
         - there is at least one field.
         - each field's value is 0 <= value <= max_value
 
-        :raise VersionInvalidError: If the validation failed.
+        :raise VersionError: If the validation failed.
         """
         if not self.fields:
-            raise VersionInvalidError("empty version")
+            raise VersionError("empty version")
         for index, value in enumerate(self.fields):
             if (
                 not isinstance(value, int)
                 or value < 0
-                or (self.max_value and value > self.max_value)
+                or (self.max_value > 0 and value > self.max_value)
             ):
-                raise VersionInvalidError(
-                    f"version[{index}]={str(value)} is out of range"
+                raise VersionError(
+                    f"version[{index}]={value:d} is out of range(0, {self.max_value:d})"
                 )
 
     def load(self):

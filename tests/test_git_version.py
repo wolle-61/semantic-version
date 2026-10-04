@@ -15,28 +15,24 @@ Tests cover:
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).absolute()))
 # ruff: disable I001
+from simple_version.exceptions import VersionError, VersionParameterError
 from simple_version.git_version import (
-    GitVersion,
     COMMIT_INFO_RE,
+    GitVersion,
 )
-from simple_version.version import (
-    VersionError,
-    VersionInvalidError,
-    VersionParameterError
-)
-
 
 # ===========================================================================
 # Helpers
 # ===========================================================================
 
-def _make_gv(branch="develop", build_number="0", **kwargs) -> GitVersion:
+
+def _make_gv(branch="develop", build_number=0, **kwargs) -> GitVersion:
     """Return a GitVersion with git subprocess calls mocked away."""
     with patch("subprocess.check_output", return_value=branch):
         gv = GitVersion(build_number=build_number, **kwargs)
@@ -46,6 +42,7 @@ def _make_gv(branch="develop", build_number="0", **kwargs) -> GitVersion:
 # ===========================================================================
 # COMMIT_INFO_RE
 # ===========================================================================
+
 
 class TestCommitInfoRe:
     def test_valid_match(self):
@@ -73,47 +70,37 @@ class TestCommitInfoRe:
 # Initialisation
 # ===========================================================================
 
+
 class TestInit:
     def test_default_branch_from_git(self):
+        gv = GitVersion()
         with patch("subprocess.check_output", return_value="feature/foo\n"):
-            gv = GitVersion()
-        assert gv._git_branch == "feature/foo"
+            assert gv.get_git_branch() == "feature/foo"
 
     def test_branch_override(self):
         gv = GitVersion(branch="hotfix/bar")
-        assert gv._git_branch == "hotfix/bar"
+        assert gv._branch == "hotfix/bar"
 
-    def test_git_failure_gives_empty_branch(self):
-        with patch(
-            "subprocess.check_output",
-            side_effect=subprocess.CalledProcessError(128, "git"),
+    def test_git_not_found_raises(self):
+        gv = GitVersion()
+        with (
+            patch(
+                "subprocess.check_output",
+                side_effect=FileNotFoundError,
+            ),
+            pytest.raises(VersionError),
         ):
-            gv = GitVersion()
-        assert gv._git_branch == ""
-
-    def test_git_not_found_gives_empty_branch(self):
-        with patch(
-            "subprocess.check_output",
-            side_effect=FileNotFoundError,
-        ):
-            gv = GitVersion()
-        assert gv._git_branch == ""
+            gv.get_git_branch()
 
     def test_build_number_from_arg(self):
-        gv = GitVersion(branch="main", build_number="42")
+        gv = GitVersion(branch="main", build_number=42)
         assert gv.build_number == 42
 
-    def test_build_number_from_env(self, monkeypatch):
-        monkeypatch.setenv("BUILD_NUMBER", "7")
-        gv = GitVersion(branch="main")
-        assert gv.build_number == 7
-
-    def test_build_number_non_digit_becomes_zero(self):
-        gv = GitVersion(branch="main", build_number="abc")
-        assert gv.build_number == 0
+    def test_build_number_non_digit_raises(self):
+        with pytest.raises(TypeError):
+            gv = GitVersion(branch="main", build_number="abc")
 
     def test_build_number_default_zero(self, monkeypatch):
-        monkeypatch.delenv("BUILD_NUMBER", raising=False)
         gv = GitVersion(branch="main")
         assert gv.build_number == 0
 
@@ -130,16 +117,20 @@ class TestInit:
 # safe_str
 # ===========================================================================
 
+
 class TestSafeStr:
-    @pytest.mark.parametrize("inp,expected", [
-        ("feature/my-branch", "feature-my-branch"),
-        ("release/1.2.3", "release-1-2-3"),
-        ("normal",          "normal"),
-        ("a//b",            "a-b"),
-        ("a  b",            "a-b"),
-        ("a---b",           "a-b"),
-        ("",                ""),
-    ])
+    @pytest.mark.parametrize(
+        "inp,expected",
+        [
+            ("feature/my-branch", "feature-my-branch"),
+            ("release/1.2.3", "release-1-2-3"),
+            ("normal", "normal"),
+            ("a//b", "a-b"),
+            ("a  b", "a-b"),
+            ("a---b", "a-b"),
+            ("", ""),
+        ],
+    )
     def test_replacements(self, inp, expected):
         assert GitVersion.safe_str(inp) == expected
 
@@ -151,15 +142,21 @@ class TestSafeStr:
 # get_branch
 # ===========================================================================
 
+
 class TestGetBranch:
     def test_returns_branch_when_set(self):
         gv = GitVersion(branch="develop")
-        assert gv.get_branch() == "develop"
+        assert gv._branch == "develop"
+        assert gv.get_git_branch() == "develop"
 
     def test_returns_default_when_no_branch(self):
         gv = GitVersion(branch="")
-        gv._git_branch = None
-        assert gv.get_branch(default="fallback") == "fallback"
+        gv._branch = ""
+        with patch(
+            "subprocess.check_output",
+            side_effect=subprocess.CalledProcessError(128, "git"),
+        ):
+            assert gv.get_git_branch(default="fallback") == "fallback"
 
     def test_raises_when_no_branch_and_no_default(self):
         with patch(
@@ -167,28 +164,42 @@ class TestGetBranch:
             side_effect=subprocess.CalledProcessError(128, "git"),
         ):
             gv = GitVersion()
-        with pytest.raises(VersionParameterError):
-            gv.get_branch()
+            gv._branch = ""
+            with pytest.raises(VersionError):
+                gv.get_git_branch()
 
 
 # ===========================================================================
 # is_master_like
 # ===========================================================================
 
+
 class TestIsMasterLike:
-    @pytest.mark.parametrize("branch", [
-        "master", "main",
-        "support-1", "support-PRODUCT-1.12",
-        "release-1.0", "rel-2",
-        "release-foo-1.2.3",
-    ])
+    @pytest.mark.parametrize(
+        "branch",
+        [
+            "master",
+            "main",
+            "support-1",
+            "support-PRODUCT-1.12",
+            "release-1.0",
+            "rel-2",
+            "release-foo-1.2.3",
+        ],
+    )
     def test_master_like_branches(self, branch):
         gv = GitVersion(branch=branch)
         assert gv.is_master_like(branch) is True
 
-    @pytest.mark.parametrize("branch", [
-        "develop", "feature/foo", "hotfix-123", "bugfix/bar",
-    ])
+    @pytest.mark.parametrize(
+        "branch",
+        [
+            "develop",
+            "feature/foo",
+            "hotfix-123",
+            "bugfix/bar",
+        ],
+    )
     def test_non_master_branches(self, branch):
         gv = GitVersion(branch=branch)
         assert gv.is_master_like(branch) is False
@@ -208,9 +219,10 @@ class TestIsMasterLike:
 # get_formatted_version
 # ===========================================================================
 
+
 class TestGetFormattedVersion:
     def _gv(self, branch, distance=0, build=0, fields=None):
-        gv = GitVersion(branch=branch, build_number=str(build))
+        gv = GitVersion(branch=branch, build_number=build)
         if fields:
             gv.fields = fields
         gv.commit_distance = distance
@@ -271,19 +283,20 @@ class TestGetFormattedVersion:
 # validate
 # ===========================================================================
 
+
 class TestValidate:
     def test_master_zero_trailing_raises(self):
-        gv = GitVersion(branch="master", is_strict=True)
+        gv = GitVersion(branch="master", is_single_trunk=False)
         gv.fields = [1, 2, 0]
         gv.commit_distance = 0
-        with pytest.raises(VersionInvalidError):
+        with pytest.raises(VersionError):
             gv.validate()
 
     def test_master_nonzero_distance_raises(self):
-        gv = GitVersion(branch="master", is_strict=True)
+        gv = GitVersion(branch="master", is_single_trunk=False)
         gv.fields = [1, 2, 3]
         gv.commit_distance = 2
-        with pytest.raises(VersionInvalidError):
+        with pytest.raises(VersionError):
             gv.validate()
 
     def test_master_valid_passes(self):
@@ -293,19 +306,19 @@ class TestValidate:
         # Should not raise
         gv.validate()
 
-    def test_develop_nonzero_trailing_warns(self, caplog):
-        import logging
+    def test_develop_nonzero_trailing_throws(self):
         gv = GitVersion(branch="develop")
-        gv.fields = [1, 2, 3]   # does NOT end in 0
+        gv.fields = [1, 2, 3]  # does NOT end in 0
         gv.commit_distance = 0
-        with caplog.at_level(logging.WARNING):
+        gv.is_single_trunk = False
+        with pytest.raises(VersionError):
             gv.validate()
-        assert any('should end in ".0"' in r.message for r in caplog.records)
 
 
 # ===========================================================================
 # ensure_latest
 # ===========================================================================
+
 
 class TestEnsureLatest:
     _SHOW_REF = (
@@ -329,17 +342,18 @@ class TestEnsureLatest:
             gv.ensure_latest("v1.3.0")
         assert gv.fields == [1, 3, 0]
 
-    def test_show_ref_failure_raises(self):
+    def test_show_ref_failure_ignored(self):
         gv = GitVersion(branch="master")
         gv.fields = [1, 0, 0]
         with patch("subprocess.check_output", return_value=""):
-            with pytest.raises(Exception):  # VersionInvalidError – tag not found
-                gv.ensure_latest("v1.0.0")
+            gv.ensure_latest("v1.0.0")
+            assert gv.fields == [1, 0, 0]
 
 
 # ===========================================================================
 # load
 # ===========================================================================
+
 
 class TestLoad:
     def test_simple_tag_no_extra(self):
@@ -365,20 +379,21 @@ class TestLoad:
             "subprocess.check_output",
             side_effect=subprocess.CalledProcessError(128, "git"),
         ):
-            with pytest.raises(VersionParameterError):
+            with pytest.raises(VersionError):
                 gv.load()
 
     def test_invalid_extra_raises(self):
         gv = GitVersion(branch="develop")
         with patch("subprocess.check_output", return_value="v1.2.0-BAD\n"):
             with patch.object(gv, "ensure_latest"):
-                with pytest.raises(VersionParameterError):
+                with pytest.raises(VersionError):
                     gv.load()
 
 
 # ===========================================================================
 # save
 # ===========================================================================
+
 
 class TestSave:
     def test_calls_git_tag(self):
@@ -400,5 +415,5 @@ class TestSave:
             "subprocess.run",
             side_effect=subprocess.CalledProcessError(1, "git"),
         ):
-            with pytest.raises(VersionParameterError):
+            with pytest.raises(VersionError):
                 gv.save()
