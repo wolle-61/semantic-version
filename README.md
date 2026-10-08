@@ -10,6 +10,6 @@ This is a semantic versioning tool that integrates with Git repositories. It all
 
 ## Constraints
 
-- The script must execute with python 3.7 or higher.
+- The script must execute with python 3.9 or higher.
 - Unit tests are based on `pytest`
 - All unit tests are located in `tests`.
