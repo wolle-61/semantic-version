@@ -57,9 +57,7 @@ class SimpleVersion:
         :raise VersionParameterError: If :namespace: is not a str
             or does not mtahc the RE `VALID_NAMESPACE_RE`.
         """
-        if not namespace:
-            namespace = ""
-        elif not isinstance(namespace, str) or not VALID_NAMESPACE_RE.match(namespace):
+        if not isinstance(namespace, str) or not VALID_NAMESPACE_RE.match(namespace):
             raise VersionParameterError(
                 f'namespace="{str(namespace)}" must match "{str(VALID_NAMESPACE_RE)}"'
             )
@@ -148,7 +146,9 @@ class SimpleVersion:
         :raise VersionParameterError: If the version string cannot be parsed
         """
         # strip any `namespace` prefix if present
-        version = version.removeprefix(self.namespace)
+        # `removeprefix` is available in Python 3.9+
+        if version.startswith(self.namespace):
+            version = version[len(self.namespace) :]
         last_match = LEADING_DIGITS_RE.match(version)
         if not last_match:
             raise VersionParameterError(f'Invalid version string: "{version}"')
@@ -198,16 +198,20 @@ class SimpleVersion:
         """
         if fields is None:
             fields = self.fields
-        if not self.fields:
+        if not fields:
             raise VersionError("empty version")
-        for index, value in enumerate(self.fields):
+        if self.max_fields > 0 and len(fields) > self.max_fields:
+            raise VersionError(
+                f"too many fields: {len(fields):d} > {self.max_fields:d}"
+            )
+        for index, value in enumerate(fields):
             if (
                 not isinstance(value, int)
                 or value < 0
                 or (self.max_value > 0 and value > self.max_value)
             ):
                 raise VersionError(
-                    f"version[{index}]={value:d} is out of range(0, {self.max_value:d})"
+                    f"version[{index}]={value!r} is out of range({self.max_value:d})"
                 )
 
     def load(self):

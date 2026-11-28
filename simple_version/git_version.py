@@ -83,6 +83,7 @@ class GitTagManager:
         """
         all_tags = {}
         commit = ""
+        fallback_commit = ""
         for line in content.splitlines():
             args = line.strip().split()
             if len(args) == 2 and args[1].startswith("refs/tags/"):
@@ -94,12 +95,14 @@ class GitTagManager:
                     key = key[:-3]
                     if key == tag_name:
                         commit = args[0]
+                elif key == tag_name:
+                    fallback_commit = args[0]
                 # else: the tag itself or even a non-annotated tag.
                 if key in all_tags:
                     all_tags[key].append(args[0])
                 else:
                     all_tags[key] = [args[0]]
-        return all_tags, commit
+        return all_tags, commit if commit else fallback_commit
 
     def find_tag_commit(self, tag_name: str) -> str:
         """Find commit hash for a tag.
@@ -116,6 +119,8 @@ class GitTagManager:
                 text=True,
             )
             all_tags, commit = self._parse_tags(tag_name, content or "")
+            if not commit:
+                raise VersionError(f"no commit found for tag '{tag_name}'")
             for key, value in all_tags.items():
                 if key != tag_name and commit in value:
                     try:
@@ -160,7 +165,7 @@ class GitVersion(SimpleVersion):
         build_number: int = 0,
         master_pattern: str = MASTER_PATTERN,
         is_single_trunk: bool = True,
-        strict: bool | None = None,
+        strict: Optional[bool] = None,
         **kwargs,
     ):
         """Create a git version instance.
@@ -177,8 +182,8 @@ class GitVersion(SimpleVersion):
         """
         if not isinstance(branch, str):
             raise TypeError("Parameter `branch` must be str.")
-        if not isinstance(build_number, int):
-            raise TypeError("Parameter `build_number` must be int.")
+        if not isinstance(build_number, int) or build_number < 0:
+            raise TypeError("Parameter `build_number` must be a positive int.")
 
         super().__init__(*args, **kwargs)
         self.master_re = (

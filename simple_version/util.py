@@ -51,7 +51,7 @@ def get_single_trunk(want_single_trunk: bool, want_multi_branch: bool) -> bool:
         # Filter out the leading flag column:
         # `X NAME` where `X` flags the active branch as "*" character.
         branches = [s[2:] for s in content.splitlines()]
-    except subprocess.CalledProcessError as err:
+    except (FileNotFoundError, subprocess.CalledProcessError) as err:
         raise VersionError("cannot list branches") from err
     if "main" in branches:
         # The `main` branch selects the single trunk workflow,
