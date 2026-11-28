@@ -13,19 +13,19 @@ Tests cover:
 """
 
 import subprocess
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).absolute()))
 # ruff: disable I001
-from simple_version.exceptions import VersionError, VersionParameterError
+from simple_version.exceptions import VersionError
 from simple_version.git_version import (
     COMMIT_INFO_RE,
+    GitTagManager,
     GitVersion,
 )
+from simple_version.util import get_single_trunk
+from simple_version.version import SimpleVersion
 
 # ===========================================================================
 # Helpers
@@ -64,6 +64,61 @@ class TestCommitInfoRe:
 
     def test_no_match_empty(self):
         assert COMMIT_INFO_RE.match("") is None
+
+
+# ===========================================================================
+# SimpleVersion parsing limits
+# ===========================================================================
+
+
+class TestSimpleVersionParsing:
+    def test_parse_rejects_more_than_max_fields(self):
+        version = SimpleVersion(max_fields=3)
+
+        with pytest.raises(VersionError):
+            version.parse("1.2.3.4")
+
+    def test_parse_rejects_field_over_max_value(self):
+        version = SimpleVersion(max_value=5)
+
+        with pytest.raises(VersionError):
+            version.parse("1.6")
+
+
+# ===========================================================================
+# GitTagManager
+# ===========================================================================
+
+
+class TestGitTagManager:
+    def test_finds_higher_lightweight_tag_on_same_commit(self):
+        manager = GitTagManager(namespace="v")
+        refs = "aaa111 refs/tags/v1.2.0\naaa111 refs/tags/v1.3.0\n"
+
+        with patch("subprocess.check_output", return_value=refs):
+            result = manager.find_tag_commit("v1.2.0")
+
+        assert result == "1.3.0"
+
+    def test_missing_tag_is_reported_when_other_tags_exist(self):
+        manager = GitTagManager(namespace="v")
+        refs = "aaa111 refs/tags/v2.0.0\n"
+
+        with patch("subprocess.check_output", return_value=refs):
+            with pytest.raises(VersionError):
+                manager.find_tag_commit("v1.2.0")
+
+
+# ===========================================================================
+# Git command error handling
+# ===========================================================================
+
+
+class TestGitUtilities:
+    def test_missing_git_executable_raises_version_error(self):
+        with patch("subprocess.check_output", side_effect=FileNotFoundError("git")):
+            with pytest.raises(VersionError):
+                get_single_trunk(False, False)
 
 
 # ===========================================================================
@@ -342,12 +397,12 @@ class TestEnsureLatest:
             gv.ensure_latest("v1.3.0")
         assert gv.fields == [1, 3, 0]
 
-    def test_show_ref_success_without_output(self):
+    def test_show_ref_throws_version_error_on_missing_tag(self):
         gv = GitVersion(branch="master")
         gv.fields = [1, 0, 0]
         with patch("subprocess.check_output", return_value=""):
-            gv.ensure_latest("v1.0.0")
-            assert gv.fields == [1, 0, 0]
+            with pytest.raises(VersionError):
+                gv.ensure_latest("v1.0.0")
 
 
 # ===========================================================================
