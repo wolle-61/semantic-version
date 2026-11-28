@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "semver"
 version = "0.1.0"
+requires-python = ">=3.7"
 description = "Semantic versioning tool for git repositories"
 authors = [{name = "Author", email = "author@example.com"}]
 
@@ -18,5 +19,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v"
+# parenthesized with statements require Python 3.10+
+minversion = "3.10"
 # Add the current directory to Python path so modules can be imported
 pythonpath = ["."]
