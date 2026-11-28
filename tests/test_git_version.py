@@ -110,7 +110,7 @@ class TestInit:
 
     def test_commit_hash_starts_none(self):
         gv = GitVersion(branch="main")
-        assert gv.commit_hash is None
+        assert gv.commit_hash is ""
 
 
 # ===========================================================================

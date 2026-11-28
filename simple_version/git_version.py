@@ -45,9 +45,8 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-from .constants import ENCODING
 from .exceptions import VersionError
-from .util import maybe_version
+from .util import ENCODING, maybe_version
 from .version import SimpleVersion
 
 Logger = logging.getLogger()
@@ -74,6 +73,14 @@ class GitTagManager:
         self.namespace = namespace
 
     def _parse_tags(self, tag_name: str, content: str):
+        """Parse a git refs listing.
+
+        :param tag_name: The known tag name.
+        :param content: The output of "git show-ref --tags -d"
+        :return: A tuple(tags, commit) where tags is a mapping of all matching
+            tags of tag_name's same commit where the value lists their commits
+            and `commit` is a string of the git commit of `tag_name`.
+        """
         all_tags = {}
         commit = ""
         for line in content.splitlines():
@@ -95,8 +102,13 @@ class GitTagManager:
         return all_tags, commit
 
     def find_tag_commit(self, tag_name: str) -> str:
-        """Find commit hash for a tag."""
-        ref = SimpleVersion(tag_name.removeprefix(self.namespace))
+        """Find commit hash for a tag.
+
+        :param tag_name: The git tag to find.
+        :return: The version string of the same git commit pointed to
+            by the same git tag as `tag_name`
+        """
+        ref = SimpleVersion(tag_name, namespace=self.namespace)
         all_tags = {}
         try:
             content = subprocess.check_output(
@@ -124,7 +136,9 @@ class GitTagManager:
                         Logger.warning('Ignored unparsable tag "%s": %s', key, str(exc))
 
         except subprocess.CalledProcessError as exc:
-            raise VersionError(f'Commit for tag "{tag_name}" not found: "{str(exc)}"')
+            raise VersionError(
+                f'Cannot verify other refs pointing to "{tag_name}": "{str(exc)}"'
+            )
 
         return str(ref)
 
@@ -146,6 +160,7 @@ class GitVersion(SimpleVersion):
         build_number: int = 0,
         master_pattern: str = MASTER_PATTERN,
         is_single_trunk: bool = True,
+        strict: bool | None = None,
         **kwargs,
     ):
         """Create a git version instance.
@@ -156,6 +171,8 @@ class GitVersion(SimpleVersion):
             master like branch which includes any support or release branches.
         :param is_single_trunk: Boolean flag to enable validation for single trunk
             instead of multi branch mode.
+        :param strict: Optional boolean to override strict distance checks.
+            defaults to not(is_single_trunk)
         :param kwargs: Version() set up arguments
         """
         if not isinstance(branch, str):
@@ -168,10 +185,15 @@ class GitVersion(SimpleVersion):
             re.compile(master_pattern) if isinstance(master_pattern, str) else None
         )
         self.commit_distance = 0
-        self.commit_hash = None
+        self.commit_hash = ""
         self.is_single_trunk = bool(is_single_trunk)
+        self._is_strict = None if strict is None else bool(strict)
         self._branch = branch
         self.build_number = build_number
+
+    @property
+    def is_strict(self) -> bool:
+        return not self.is_single_trunk if self._is_strict is None else self._is_strict
 
     def get_git_branch(self, default: str = "") -> str:
         """Get current git branch safely."""
@@ -247,9 +269,9 @@ class GitVersion(SimpleVersion):
 
         return "-".join(version_parts)
 
-    def validate(self):
+    def validate(self, fields=None):
         """Validate the current version."""
-        super().validate()
+        super().validate(fields=fields)
         branch = self.get_git_branch()
         if self.is_master_like(branch):
             self._validate_master_branch(branch)
@@ -257,19 +279,43 @@ class GitVersion(SimpleVersion):
             self._validate_other_branch(branch)
 
     def _validate_master_branch(self, branch: str):
-        if self.fields[-1] == 0 and not self.is_single_trunk:
-            raise VersionError(
-                f'The version for branch "{branch}" must not end in ".0"'
-            )
+        if self.is_strict:
+            if self.fields[-1] == 0 and not self.is_single_trunk:
+                raise VersionError(
+                    f'Version "{str(self)}" for branch "{branch}" must not end in ".0"'
+                )
+            if self.commit_distance != 0:
+                raise VersionError(
+                    f'The commit distance ({self.commit_distance}) on "{branch}" must be 0'
+                )
+            return
+        # log warnings only if no strict checking:
         if self.commit_distance != 0:
-            raise VersionError(f'The commit distance on "{branch}" must be 0')
+            Logger.warning(
+                "The commit distance (%d) should be 0 for `%s`",
+                self.commit_distance,
+                branch,
+            )
+        if self.fields[-1] == 0 and not self.is_single_trunk:
+            Logger.warning(
+                'Version "%s" for branch "%s" should not end in ".0"',
+                str(self),
+                branch,
+            )
 
     def _validate_other_branch(self, branch: str):
-        if self.fields[-1] != 0 and not self.is_single_trunk:
-            raise VersionError(f'The version for branch "{branch}" must end in ".0"')
-        if self.commit_distance == 0:
+        if self.is_single_trunk:
+            return
+        if self.is_strict:
+            if self.fields[-1] != 0:
+                raise VersionError(
+                    f'The version for branch "{branch}" must end in ".0"'
+                )
+            return
+        # Not strict: warn if last field is not zero, only.
+        if self.fields[-1] != 0:
             Logger.warning(
-                'The commit distance should not be zero for branch "%s"', branch
+                'Version "%s" for branch "%s" should end in ".0"', str(self), branch
             )
 
     def ensure_latest(self, name: str):
