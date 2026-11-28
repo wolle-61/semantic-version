@@ -108,9 +108,9 @@ class TestInit:
         gv = GitVersion(branch="main")
         assert gv.commit_distance == 0
 
-    def test_commit_hash_starts_none(self):
+    def test_commit_hash_is_empty(self):
         gv = GitVersion(branch="main")
-        assert gv.commit_hash is ""
+        assert gv.commit_hash == ""
 
 
 # ===========================================================================
@@ -342,7 +342,7 @@ class TestEnsureLatest:
             gv.ensure_latest("v1.3.0")
         assert gv.fields == [1, 3, 0]
 
-    def test_show_ref_failure_ignored(self):
+    def test_show_ref_success_without_output(self):
         gv = GitVersion(branch="master")
         gv.fields = [1, 0, 0]
         with patch("subprocess.check_output", return_value=""):
