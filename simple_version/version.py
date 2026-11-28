@@ -2,23 +2,35 @@
 
 The simple version should consist of a fixed namespace prefix,
 followed by the version string itself.
+
 The version string may consist of one or more digit groups separated by '.'
-characters, i.e. '2.0.1.1'.
+characters, i.e. '2.0.1.1'. Any verbatim text *following* this base version
+is preserved by the str attribute `extra`.
 
-The `namespace` must not be empty and should not end with a digit.
-The version string may be followed by any verbatim text which should be
-of the character set alphanumeric or any special characters "_.+-~".
+The minimum and maximum number of fields and the maximum field value are:
+    min_fields=1    at least *one* number is required
+    max_fields=3
+    max_value=0     i.e. no limit
 
-Note: assume a minimum python version of 3.9
+The `namespace` must not be empty and must not end with a digit character.
+
+Note: assume a minimum python version of 3.7 or higher
 """
 
-from .constants import (
-    DEFAULT_NAMESPACE,
-    DIGIT_GROUP_RE,
-    LEADING_DIGITS_RE,
-    VALID_NAMESPACE_RE,
-)
+import re
+
 from .exceptions import VersionError, VersionParameterError
+from .util import DEFAULT_NAMESPACE, LEADING_DIGITS_RE
+
+# Any follow-up digits *must* start with a single dot character.
+DIGIT_GROUP_RE = re.compile(r"^\.(\d+)(.*)$")
+
+# The namespace may start with any text characters inclusive digit characters
+# *and* must end with a non-digit character.
+# The further limitation to US-ASCII only allows broader re-use of
+# the expanded version strings as git tags or similar but won't be
+# strictly required for the base class.
+VALID_NAMESPACE_RE = re.compile(r"^[0-9a-z_.+~-]*[a-z_+~-]$", re.IGNORECASE)
 
 
 class SimpleVersion:
@@ -31,6 +43,11 @@ class SimpleVersion:
         max_fields: int = 3,
     ):
         """Create a semantic version instance.
+
+        The `version` may be empty in which case an empty SimpleVersion
+        is created to be used e.g. as template.
+        A new version may be applied at any time by calling the
+        `parse` method with an updated version string.
 
         :param version: The version string.
         :param namespace: The namespace prefix for all versions
@@ -56,7 +73,7 @@ class SimpleVersion:
             )
         if not isinstance(max_fields, int) or max_fields < 0:
             raise VersionParameterError(
-                f"max_fields={str(max_fields)} mut be a positive int"
+                f"max_fields={str(max_fields)} must be a positive int"
             )
         self.namespace = namespace
         self.max_value = int(max_value)
@@ -67,6 +84,7 @@ class SimpleVersion:
                 f"min_fields={min_fields:d} must be <= max_fields={max_fields:d}"
             )
         self.fields = [0] * self.min_fields
+        # any extra text following the last digit:
         self.extra = ""
         if version:
             self.parse(version)
@@ -83,7 +101,7 @@ class SimpleVersion:
         return ".".join([str(num) for num in self.fields])
 
     def to_simple_version(self, version):
-        """Convert a semantic version string to a simplified version.
+        """Convert a string to a simplified version.
 
         The version object will inherit all parameters from the current version object.
         If `version` is a SimpleVersion object it will be returned as-is.
@@ -103,7 +121,9 @@ class SimpleVersion:
             )
         if isinstance(version, SimpleVersion):
             return version
-        raise VersionParameterError("Parameter must be `SimpleVersion` or `str`")
+        raise VersionParameterError(
+            'Parameter "version" must be `SimpleVersion` or `str`'
+        )
 
     def __lt__(self, other) -> bool:
         return self.fields < self.to_simple_version(other).fields
@@ -132,18 +152,16 @@ class SimpleVersion:
         last_match = LEADING_DIGITS_RE.match(version)
         if not last_match:
             raise VersionParameterError(f'Invalid version string: "{version}"')
-        self.fields = []
+        new_fields = []
         text = ""
         while last_match:
-            self.fields += [int(last_match.group(1))]
+            new_fields += [int(last_match.group(1))]
             text = last_match.group(2)
             last_match = DIGIT_GROUP_RE.match(text)
-        if self.max_fields and len(self.fields) > self.max_fields:
-            raise VersionParameterError(
-                f'Version "{version}": too many fields, max={self.max_fields}'
-            )
-        if len(self.fields) < self.min_fields:
-            self.fields += [0] * (self.min_fields - len(self.fields))
+        self.validate(new_fields)
+        if len(new_fields) < self.min_fields:
+            new_fields += [0] * (self.min_fields - len(new_fields))
+        self.fields = new_fields
         self.extra = text
 
     def increment(self, field: int = -1):
@@ -157,7 +175,7 @@ class SimpleVersion:
         if field < 0:
             field += len(self.fields)
         if field < 0 or field >= len(self.fields):
-            raise VersionParameterError("field index out of range")
+            raise VersionParameterError(f"field {field:d} out of range")
         value = self.fields[field] + 1
         if self.max_value > 0 and value > self.max_value:
             raise VersionError(
@@ -169,7 +187,7 @@ class SimpleVersion:
             self.fields[field] = 0
             field += 1
 
-    def validate(self):
+    def validate(self, fields=None):
         """Validate the current version.
 
         A version is considered valid if:
@@ -178,6 +196,8 @@ class SimpleVersion:
 
         :raise VersionError: If the validation failed.
         """
+        if fields is None:
+            fields = self.fields
         if not self.fields:
             raise VersionError("empty version")
         for index, value in enumerate(self.fields):
